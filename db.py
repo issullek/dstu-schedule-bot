@@ -32,12 +32,12 @@ async def set_student(user_id, faculty=None, group_name=None):
         if faculty is not None:
             await db.execute(
                 "UPDATE students SET faculty=? WHERE user_id=?",
-                (faculty, user_id)
+                (faculty, user_id),
             )
         if group_name is not None:
             await db.execute(
                 "UPDATE students SET group_name=? WHERE user_id=?",
-                (group_name, user_id)
+                (group_name, user_id),
             )
         await db.commit()
 
@@ -47,7 +47,7 @@ async def get_student(user_id):
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT user_id, faculty, group_name FROM students WHERE user_id=?",
-            (user_id,)
+            (user_id,),
         ) as cursor:
             row = await cursor.fetchone()
             return dict(row) if row else None
@@ -67,17 +67,15 @@ async def get_schedule(faculty, group_name):
             "SELECT content FROM schedule_docs WHERE faculty=?", (faculty,)
         ) as cursor:
             row = await cursor.fetchone()
-            if not row or not row[0]:
-                return None
-            content = row[0]
+    if not row or not row[0]:
+        return None
 
-    lines = content.splitlines()
+    lines = row[0].splitlines()
     needle = group_name.casefold()
     matches = [i for i, line in enumerate(lines) if needle in line.casefold()]
     if not matches:
         return None
 
-    # Return context around each matching line, avoiding an enormous full PDF dump.
     chunks = []
     for index in matches[:12]:
         start = max(0, index - 3)

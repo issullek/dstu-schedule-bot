@@ -8,7 +8,7 @@ _scheduler = None
 def start_scheduler(bot):
     global _scheduler
     if _scheduler and _scheduler.running:
-        return
+        return _scheduler
 
     _scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
     _scheduler.add_job(
@@ -20,4 +20,5 @@ def start_scheduler(bot):
         coalesce=True,
     )
     _scheduler.start()
-    logging.info("Schedule refresh job started")
+    logging.info("Планировщик обновления расписания запущен")
+    return _scheduler

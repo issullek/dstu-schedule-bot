@@ -1,6 +1,7 @@
 import hashlib
 import io
 import logging
+from urllib.parse import urljoin
 
 import aiohttp
 import aiosqlite
@@ -40,71 +41,70 @@ async def save_doc(faculty, url, content):
         ) as cursor:
             old = await cursor.fetchone()
         changed = not old or old[0] != digest
-        await db.execute("""
+        await db.execute(
+            """
             INSERT INTO schedule_docs(faculty, source_url, content, content_hash)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(faculty) DO UPDATE SET
                 source_url=excluded.source_url,
                 content=excluded.content,
                 content_hash=excluded.content_hash
-        """, (faculty, url, content, digest))
+            """,
+            (faculty, url, content, digest),
+        )
         await db.commit()
     return changed
 
 
 async def refresh_all(bot=None):
     changed_count = 0
-    async with aiohttp.ClientSession(headers=HEADERS) as session:
+    timeout = aiohttp.ClientTimeout(total=120)
+    async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as session:
         html = await fetch_text(session, SCHEDULE_URL)
-
         soup = BeautifulSoup(html, "html.parser")
         links = []
         for anchor in soup.find_all("a", href=True):
             href = anchor["href"].strip()
-            if ".pdf" not in href.lower():
-                continue
-            from urllib.parse import urljoin
-            links.append((urljoin(SCHEDULE_URL, href), anchor.get_text(" ", strip=True)))
+            if ".pdf" in href.lower():
+                links.append((urljoin(SCHEDULE_URL, href), anchor.get_text(" ", strip=True)))
 
         if not links:
-            logging.warning("No PDF links found on %s", SCHEDULE_URL)
+            logging.warning("На странице расписания не найдены PDF-ссылки")
             return 0
 
         for key, faculty_name in FACULTIES.items():
-            faculty_terms = [normalize(faculty_name)]
-            # For the initial test group.
+            terms = [normalize(faculty_name)]
             if key == "radio":
-                faculty_terms += ["радиоэлектроники", "биотехнических"]
+                terms.extend(["радиоэлектроники", "биотехнических"])
             selected = None
             for url, label in links:
                 haystack = normalize(label + " " + url)
-                if any(term and term in haystack for term in faculty_terms):
+                if any(term and term in haystack for term in terms):
                     selected = url
                     break
-
-            # If no matching link is discoverable, don't assign an unrelated PDF.
             if not selected:
+                logging.warning("PDF для факультета %s не найден", key)
                 continue
 
             try:
                 content = await extract_pdf(session, selected)
                 if not content.strip():
+                    logging.warning("В PDF факультета %s не извлечён текст", key)
                     continue
                 changed = await save_doc(key, selected, content)
                 if changed:
                     changed_count += 1
                     if bot:
-                        subscribers = await get_subscribers(key)
-                        for user_id in subscribers:
+                        for user_id in await get_subscribers(key):
                             try:
                                 await bot.send_message(
                                     user_id,
                                     "Похоже, расписание факультета обновилось. "
-                                    "Посмотри актуальную версию командой /week."
+                                    "Посмотри актуальную версию командой /week.",
                                 )
                             except Exception:
-                                logging.exception("Could not notify user %s", user_id)
+                                logging.exception("Не удалось уведомить user_id=%s", user_id)
             except Exception:
-                logging.exception("Could not process schedule PDF: %s", selected)
+                logging.exception("Не удалось обработать PDF факультета %s: %s", key, selected)
 
     return changed_count
