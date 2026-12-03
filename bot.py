@@ -44,18 +44,32 @@ async def start(message: Message):
     )
 
 
+
 @dp.callback_query(F.data.startswith("faculty:"))
 async def choose_faculty(callback: CallbackQuery):
-    faculty = callback.data.split(":", 1)[1]
-    if faculty not in FACULTIES:
-        await callback.answer("Неизвестный факультет", show_alert=True)
-        return
-    await set_student(callback.from_user.id, faculty=faculty)
-    await callback.message.answer(
-        f"Выбран факультет: {FACULTIES[faculty]}\n"
-        "Теперь отправь номер своей группы (например, 551)."
-    )
+    # Сразу убираем индикатор загрузки в Telegram
     await callback.answer()
+
+    try:
+        faculty = callback.data.split(":", 1)[1]
+
+        if faculty not in FACULTIES:
+            await callback.message.answer("Неизвестный факультет. Нажми /start.")
+            return
+
+        await set_student(callback.from_user.id, faculty=faculty)
+
+        await callback.message.answer(
+            f"Выбран факультет: {FACULTIES[faculty]}\n"
+            "Теперь отправь номер своей группы (например, 551)."
+        )
+
+    except Exception:
+        logging.exception("Ошибка при выборе факультета")
+        await callback.message.answer(
+            "Не удалось сохранить факультет. Попробуй ещё раз позже."
+        )
+
 
 
 @dp.message(Command("week"))
