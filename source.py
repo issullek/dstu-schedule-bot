@@ -1,92 +1,110 @@
-import hashlib, os, tempfile, logging
-from datetime import datetime, timezone
-from urllib.parse import urljoin, urlparse
-import aiohttp, aiosqlite
-from bs4 import BeautifulSoup
+import hashlib
+import io
+import logging
+
+import aiohttp
+import aiosqlite
 import pdfplumber
-from db import DB
+from bs4 import BeautifulSoup
+
+from db import DB_PATH, get_subscribers
 from faculties import FACULTIES
 
-PAGE = "https://dstu.ru/raspisanie"
+SCHEDULE_URL = "https://dstu.ru/raspisanie"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; DGTUScheduleBot/1.0)"}
 
-def faculty_match(key, label, href, link_text):
-    s = (label + " " + href + " " + link_text).lower()
-    aliases = {
-        "fribs": ["фрибс", "радиоэлектроники", "биотехнических"],
-        "fktie": ["фктиэ", "компьютерных технологий"],
-        "fis": ["фис", "информационных систем"],
-        "fngp": ["фнгип", "нефти", "газоп"],
-        "asf": ["асф", "архитектурно"],
-        "tf": ["расписание тф", "технологический факультет"],
-        "fspo": ["фспо", "среднего профессионального"],
-        "zaoch": ["заочный факультет"],
-    }
-    return any(x in s for x in aliases.get(key, [label.lower()]))
 
-async def download_pdf(session, url):
-    async with session.get(url, headers=HEADERS, timeout=60) as r:
-        r.raise_for_status()
-        return await r.read()
+def normalize(value):
+    return " ".join((value or "").lower().replace("ё", "е").split())
 
-def extract_pdf_text(path):
-    pages = []
-    with pdfplumber.open(path) as pdf:
-        for n, page in enumerate(pdf.pages, 1):
-            pages.append(f"\\n=== Страница {n} ===\\n" + (page.extract_text(layout=True) or page.extract_text() or ""))
-    return "\\n".join(pages).strip()
+
+async def fetch_text(session, url):
+    async with session.get(url, timeout=aiohttp.ClientTimeout(total=40)) as response:
+        response.raise_for_status()
+        return await response.text()
+
+
+async def extract_pdf(session, url):
+    async with session.get(url, timeout=aiohttp.ClientTimeout(total=90)) as response:
+        response.raise_for_status()
+        data = await response.read()
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        return "\n".join(page.extract_text() or "" for page in pdf.pages)
+
+
+async def save_doc(faculty, url, content):
+    digest = hashlib.sha256(content.encode("utf-8", errors="ignore")).hexdigest()
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT content_hash FROM schedule_docs WHERE faculty=?", (faculty,)
+        ) as cursor:
+            old = await cursor.fetchone()
+        changed = not old or old[0] != digest
+        await db.execute("""
+            INSERT INTO schedule_docs(faculty, source_url, content, content_hash)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(faculty) DO UPDATE SET
+                source_url=excluded.source_url,
+                content=excluded.content,
+                content_hash=excluded.content_hash
+        """, (faculty, url, content, digest))
+        await db.commit()
+    return changed
+
 
 async def refresh_all(bot=None):
-    changed = 0
-    timeout = aiohttp.ClientTimeout(total=90)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(PAGE, headers=HEADERS) as r:
-            r.raise_for_status()
-            html = await r.text()
+    changed_count = 0
+    async with aiohttp.ClientSession(headers=HEADERS) as session:
+        html = await fetch_text(session, SCHEDULE_URL)
+
         soup = BeautifulSoup(html, "html.parser")
         links = []
-        for a in soup.find_all("a", href=True):
-            href = urljoin(PAGE, a["href"])
-            label = a.get_text(" ", strip=True)
-            if urlparse(href).path.lower().endswith(".pdf"):
-                links.append((href, label))
-        for key, faculty_name in FACULTIES.items():
-            candidates = [(u, t) for u, t in links if faculty_match(key, faculty_name, u, t)]
-            if not candidates:
-                logging.warning("PDF link not found for %s", key)
+        for anchor in soup.find_all("a", href=True):
+            href = anchor["href"].strip()
+            if ".pdf" not in href.lower():
                 continue
-            url, label = candidates[0]
+            from urllib.parse import urljoin
+            links.append((urljoin(SCHEDULE_URL, href), anchor.get_text(" ", strip=True)))
+
+        if not links:
+            logging.warning("No PDF links found on %s", SCHEDULE_URL)
+            return 0
+
+        for key, faculty_name in FACULTIES.items():
+            faculty_terms = [normalize(faculty_name)]
+            # For the initial test group.
+            if key == "radio":
+                faculty_terms += ["радиоэлектроники", "биотехнических"]
+            selected = None
+            for url, label in links:
+                haystack = normalize(label + " " + url)
+                if any(term and term in haystack for term in faculty_terms):
+                    selected = url
+                    break
+
+            # If no matching link is discoverable, don't assign an unrelated PDF.
+            if not selected:
+                continue
+
             try:
-                content = await download_pdf(session, url)
-                digest = hashlib.sha256(content).hexdigest()
-                async with aiosqlite.connect(DB) as db:
-                    cur = await db.execute("SELECT sha256 FROM documents WHERE faculty=?", (key,))
-                    old = await cur.fetchone()
-                if old and old[0] == digest:
+                content = await extract_pdf(session, selected)
+                if not content.strip():
                     continue
-                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
-                    f.write(content); path = f.name
-                try:
-                    text = extract_pdf_text(path)
-                finally:
-                    os.unlink(path)
-                async with aiosqlite.connect(DB) as db:
-                    await db.execute("""INSERT INTO documents(faculty,url,sha256,extracted_text,checked_at)
-                        VALUES(?,?,?,?,?) ON CONFLICT(faculty) DO UPDATE SET
-                        url=excluded.url, sha256=excluded.sha256,
-                        extracted_text=excluded.extracted_text, checked_at=excluded.checked_at""",
-                        (key, url, digest, text, datetime.now(timezone.utc).isoformat()))
-                    await db.commit()
-                changed += 1
-                if old and bot:
-                    async with aiosqlite.connect(DB) as db:
-                        cur = await db.execute("SELECT user_id FROM students WHERE faculty=? AND notify=1", (key,))
-                        users = await cur.fetchall()
-                    for (uid,) in users:
-                        try:
-                            await bot.send_message(uid, f"⚠️ На сайте ДГТУ обнаружен новый файл расписания для факультета «{faculty_name}». Проверь /week.")
-                        except Exception:
-                            pass
+                changed = await save_doc(key, selected, content)
+                if changed:
+                    changed_count += 1
+                    if bot:
+                        subscribers = await get_subscribers(key)
+                        for user_id in subscribers:
+                            try:
+                                await bot.send_message(
+                                    user_id,
+                                    "Похоже, расписание факультета обновилось. "
+                                    "Посмотри актуальную версию командой /week."
+                                )
+                            except Exception:
+                                logging.exception("Could not notify user %s", user_id)
             except Exception:
-                logging.exception("Failed to refresh %s", key)
-    return changed
+                logging.exception("Could not process schedule PDF: %s", selected)
+
+    return changed_count

@@ -1,9 +1,23 @@
-import asyncio, logging
+import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from source import refresh_all
 
+_scheduler = None
+
+
 def start_scheduler(bot):
-    scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
-    scheduler.add_job(lambda: asyncio.create_task(refresh_all(bot)), "interval", minutes=30)
-    scheduler.start()
-    logging.info("Schedule polling enabled: every 30 minutes")
+    global _scheduler
+    if _scheduler and _scheduler.running:
+        return
+
+    _scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
+    _scheduler.add_job(
+        refresh_all,
+        "interval",
+        minutes=30,
+        args=[bot],
+        max_instances=1,
+        coalesce=True,
+    )
+    _scheduler.start()
+    logging.info("Schedule refresh job started")
