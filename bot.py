@@ -137,14 +137,25 @@ async def choose_week(callback: CallbackQuery):
     _, group, period = callback.data.split(":", 2)
     text = READY_SCHEDULES.get(group, {}).get(period)
     if not text:
-        await callback.answer("Расписание на этот период не найдено", show_alert=True)
+        try:
+            await callback.answer("Расписание на этот период не найдено", show_alert=True)
+        except TelegramBadRequest:
+            pass
         return
-    await callback.answer()
-    await callback.message.edit_text(
-        text,
-        parse_mode="HTML",
-        reply_markup=week_kb(group),
-    )
+
+    try:
+        await callback.answer()
+    except TelegramBadRequest:
+        pass
+
+    try:
+        await callback.message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=week_kb(group),
+        )
+    except TelegramBadRequest:
+        pass
 
 
 @dp.message(F.text & ~F.text.startswith("/"))
