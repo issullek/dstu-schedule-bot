@@ -58,11 +58,3 @@ READY_SCHEDULES = {
         ),
     }
 }
-```[cite: 1, 2]
-
-### 2. Обнови обработчик `/week` в `bot.py`
-
-Добавь импорт `READY_SCHEDULES` из `schedule_data` и обнови функцию `week` (а также добавь коллбэк для переключения недель)[cite: 3]:
-
-```python
-from schedule_data import READY_SCHEDULES
