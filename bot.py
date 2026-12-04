@@ -8,7 +8,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from db import get_schedule, get_student, init_db, set_schedule, set_student
+from db import get_schedule, get_student, init_db, save_schedule, set_student
 from faculties import FACULTIES
 from schedule_data import READY_SCHEDULES
 from scheduler import start_scheduler
@@ -87,7 +87,7 @@ async def cmd_refresh(message: Message):
         return
     await message.answer("Скачиваю PDF факультета и обрабатываю страницы. Это может занять несколько минут...")
     text = await fetch_faculty_pdf_text(student["faculty"])
-    await set_schedule(student["faculty"], text or "")
+    await save_schedule(student["faculty"], "", text or "", "")
     await message.answer("Обновление завершено. PDF обработан.")
 
 
@@ -150,7 +150,7 @@ async def save_group_text(message: Message):
         return
     student = await get_student(message.from_user.id)
     faculty = student.get("faculty") if student else None
-    await set_student(message.from_user.id, faculty=faculty, group_name=group_raw)
+    await set_student(message.from_user.id, faculty=faculty, group=group_raw)
     await message.answer(
         f"Группа {group_raw} сохранена. Команда /week покажет расписание."
     )
