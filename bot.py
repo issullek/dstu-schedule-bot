@@ -195,7 +195,6 @@ async def on_cleanup(app: web.Application):
 def main():
     app = web.Application()
     app.router.add_get("/", handle_health)
-    app.router.add_head("/", handle_health)
     app.router.add_post(WEBHOOK_PATH, handle_webhook)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
