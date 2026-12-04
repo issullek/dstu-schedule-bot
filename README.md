@@ -1,19 +1,22 @@
-# Бот расписания ДГТУ — весь факультет ФРиБС
+# DSTU Schedule Bot — Docker deployment on Render
 
-## Render
-- Service: Web Service
-- Build Command: `pip install -r requirements.txt`
-- Start Command: `python bot.py`
-- Environment: `BOT_TOKEN` = токен BotFather (сам токен не публиковать)
-- `RENDER_EXTERNAL_URL` и `PORT` Render предоставляет автоматически.
-- `apt.txt` устанавливает Tesseract и русский языковой пакет для OCR.
+This version installs Tesseract OCR and the Russian language data inside the Docker image.
 
-## Команды
-- `/start` — выбрать факультет и обозначение группы (например, Р551)
-- `/week` — показать страницы PDF, на которых OCR обнаружил выбранную группу
-- `/groups` — показать все обозначения групп, распознанные во всём PDF
-- `/refresh` — скачать и распознать весь PDF заново
-- `/help` — помощь
+## Render settings
+1. Open the existing service → Settings → Build → Source → Edit.
+2. Keep the same GitHub repository and `main` branch.
+3. Change Runtime/Language to **Docker**.
+4. Dockerfile Path: `./Dockerfile`.
+5. Save/Deploy.
+6. In Docker runtime there is no separate Python Build Command or Start Command: Dockerfile handles both.
+7. Keep `BOT_TOKEN` in Environment. Render provides `PORT` and `RENDER_EXTERNAL_URL`.
 
-## Важное ограничение
-OCR обрабатывает все страницы PDF факультета, а не только Р551. Поиск группы пока показывает распознанные страницы целиком, а не идеально структурированное расписание по дням и парам. Это сделано намеренно: надёжное выделение ячеек таблицы требует проверки OCR на реальном документе. Ошибки OCR возможны; сверяйте результат с официальным PDF.
+Do not put the bot token in the Dockerfile or GitHub.
+
+## Commands
+- `/start` — choose faculty and group
+- `/week` — pages where the selected group is detected
+- `/groups` — group codes detected across the PDF
+- `/refresh` — download and OCR the full faculty PDF
+
+Note: OCR processes all pages, but this prototype currently returns matching pages as text rather than a fully structured timetable by lesson/day. OCR output must be checked against the official PDF.
