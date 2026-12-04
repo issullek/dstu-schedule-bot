@@ -1,110 +1,61 @@
 import hashlib
-import io
 import logging
-from urllib.parse import urljoin
-
 import aiohttp
-import aiosqlite
-import pdfplumber
 from bs4 import BeautifulSoup
-
-from db import DB_PATH, get_subscribers
 from faculties import FACULTIES
+from db import save_schedule
 
+log = logging.getLogger(__name__)
 SCHEDULE_URL = "https://dstu.ru/raspisanie"
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; DGTUScheduleBot/1.0)"}
-
-
-def normalize(value):
-    return " ".join((value or "").lower().replace("ё", "е").split())
-
-
-async def fetch_text(session, url):
-    async with session.get(url, timeout=aiohttp.ClientTimeout(total=40)) as response:
-        response.raise_for_status()
-        return await response.text()
-
-
-async def extract_pdf(session, url):
-    async with session.get(url, timeout=aiohttp.ClientTimeout(total=90)) as response:
-        response.raise_for_status()
-        data = await response.read()
-    with pdfplumber.open(io.BytesIO(data)) as pdf:
-        return "\n".join(page.extract_text() or "" for page in pdf.pages)
-
-
-async def save_doc(faculty, url, content):
-    digest = hashlib.sha256(content.encode("utf-8", errors="ignore")).hexdigest()
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT content_hash FROM schedule_docs WHERE faculty=?", (faculty,)
-        ) as cursor:
-            old = await cursor.fetchone()
-        changed = not old or old[0] != digest
-        await db.execute(
-            """
-            INSERT INTO schedule_docs(faculty, source_url, content, content_hash)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(faculty) DO UPDATE SET
-                source_url=excluded.source_url,
-                content=excluded.content,
-                content_hash=excluded.content_hash
-            """,
-            (faculty, url, content, digest),
-        )
-        await db.commit()
-    return changed
-
 
 async def refresh_all(bot=None):
-    changed_count = 0
-    timeout = aiohttp.ClientTimeout(total=120)
-    async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as session:
-        html = await fetch_text(session, SCHEDULE_URL)
-        soup = BeautifulSoup(html, "html.parser")
-        links = []
-        for anchor in soup.find_all("a", href=True):
-            href = anchor["href"].strip()
-            if ".pdf" in href.lower():
-                links.append((urljoin(SCHEDULE_URL, href), anchor.get_text(" ", strip=True)))
+    """Fetch the public schedule page. PDF parsing is intentionally conservative."""
+    changed = 0
+    timeout = aiohttp.ClientTimeout(total=25)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(SCHEDULE_URL) as response:
+                response.raise_for_status()
+                html = await response.text()
+    except Exception:
+        log.exception("Не удалось загрузить страницу расписания %s", SCHEDULE_URL)
+        return 0
 
-        if not links:
-            logging.warning("На странице расписания не найдены PDF-ссылки")
-            return 0
-
-        for key, faculty_name in FACULTIES.items():
-            terms = [normalize(faculty_name)]
-            if key == "radio":
-                terms.extend(["радиоэлектроники", "биотехнических"])
-            selected = None
-            for url, label in links:
-                haystack = normalize(label + " " + url)
-                if any(term and term in haystack for term in terms):
-                    selected = url
-                    break
-            if not selected:
-                logging.warning("PDF для факультета %s не найден", key)
-                continue
-
+    soup = BeautifulSoup(html, "html.parser")
+    links = [(a.get_text(" ", strip=True), a.get("href", "")) for a in soup.find_all("a", href=True)]
+    pdfs = [(label, href) for label, href in links if ".pdf" in href.lower()]
+    for key, faculty_name in FACULTIES.items():
+        match = next(((label, href) for label, href in pdfs
+                      if key in (label + " " + href).lower()
+                      or any(word.lower() in (label + " " + href).lower()
+                             for word in faculty_name.split() if len(word) > 5)), None)
+        if not match:
+            log.warning("PDF для факультета %s не найден на странице %s", key, SCHEDULE_URL)
+            continue
+        label, href = match
+        if href.startswith("/"):
+            href = "https://dstu.ru" + href
+        elif href.startswith("//"):
+            href = "https:" + href
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(href) as response:
+                    response.raise_for_status()
+                    pdf_bytes = await response.read()
+            # Keep source URL and checksum even when text extraction is unavailable.
+            digest = hashlib.sha256(pdf_bytes).hexdigest()
             try:
-                content = await extract_pdf(session, selected)
-                if not content.strip():
-                    logging.warning("В PDF факультета %s не извлечён текст", key)
-                    continue
-                changed = await save_doc(key, selected, content)
-                if changed:
-                    changed_count += 1
-                    if bot:
-                        for user_id in await get_subscribers(key):
-                            try:
-                                await bot.send_message(
-                                    user_id,
-                                    "Похоже, расписание факультета обновилось. "
-                                    "Посмотри актуальную версию командой /week.",
-                                )
-                            except Exception:
-                                logging.exception("Не удалось уведомить user_id=%s", user_id)
+                import io, pdfplumber
+                with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+                    text = "\n".join(page.extract_text() or "" for page in pdf.pages).strip()
             except Exception:
-                logging.exception("Не удалось обработать PDF факультета %s: %s", key, selected)
-
-    return changed_count
+                log.exception("Не удалось прочитать PDF факультета %s", key)
+                continue
+            if not text:
+                log.warning("В PDF факультета %s не извлечён текст; возможно, документ — скан", key)
+                continue
+            await save_schedule(key, href, text, digest)
+            changed += 1
+        except Exception:
+            log.exception("Ошибка загрузки/разбора PDF факультета %s", key)
+    return changed

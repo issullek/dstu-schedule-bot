@@ -1,10 +1,10 @@
-import os
 import aiosqlite
+from pathlib import Path
 
-DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
-
+DB_PATH = Path("data") / "bot.sqlite3"
 
 async def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
             CREATE TABLE IF NOT EXISTS students (
@@ -23,64 +23,43 @@ async def init_db():
         """)
         await db.commit()
 
-
-async def set_student(user_id, faculty=None, group_name=None):
+async def set_student(user_id, faculty=None, group=None):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "INSERT OR IGNORE INTO students(user_id) VALUES (?)", (user_id,)
         )
         if faculty is not None:
-            await db.execute(
-                "UPDATE students SET faculty=? WHERE user_id=?",
-                (faculty, user_id),
-            )
-        if group_name is not None:
-            await db.execute(
-                "UPDATE students SET group_name=? WHERE user_id=?",
-                (group_name, user_id),
-            )
+            await db.execute("UPDATE students SET faculty=? WHERE user_id=?", (faculty, user_id))
+        if group is not None:
+            await db.execute("UPDATE students SET group_name=? WHERE user_id=?", (group, user_id))
         await db.commit()
-
 
 async def get_student(user_id):
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute(
-            "SELECT user_id, faculty, group_name FROM students WHERE user_id=?",
-            (user_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-            return dict(row) if row else None
-
+        cur = await db.execute("SELECT * FROM students WHERE user_id=?", (user_id,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
 
 async def get_subscribers(faculty):
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT user_id FROM students WHERE faculty=?", (faculty,)
-        ) as cursor:
-            return [row[0] for row in await cursor.fetchall()]
+        cur = await db.execute("SELECT user_id FROM students WHERE faculty=?", (faculty,))
+        return [row[0] for row in await cur.fetchall()]
 
-
-async def get_schedule(faculty, group_name):
+async def get_schedule(faculty, group=None):
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT content FROM schedule_docs WHERE faculty=?", (faculty,)
-        ) as cursor:
-            row = await cursor.fetchone()
-    if not row or not row[0]:
-        return None
+        cur = await db.execute("SELECT content FROM schedule_docs WHERE faculty=?", (faculty,))
+        row = await cur.fetchone()
+        return row[0] if row and row[0] else None
 
-    lines = row[0].splitlines()
-    needle = group_name.casefold()
-    matches = [i for i, line in enumerate(lines) if needle in line.casefold()]
-    if not matches:
-        return None
-
-    chunks = []
-    for index in matches[:12]:
-        start = max(0, index - 3)
-        end = min(len(lines), index + 12)
-        chunk = "\n".join(lines[start:end]).strip()
-        if chunk and chunk not in chunks:
-            chunks.append(chunk)
-    return "\n\n---\n\n".join(chunks) if chunks else None
+async def save_schedule(faculty, source_url, content, content_hash):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO schedule_docs(faculty, source_url, content, content_hash)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(faculty) DO UPDATE SET
+              source_url=excluded.source_url,
+              content=excluded.content,
+              content_hash=excluded.content_hash
+        """, (faculty, source_url, content, content_hash))
+        await db.commit()
