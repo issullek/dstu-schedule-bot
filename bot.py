@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 import re
@@ -8,11 +7,11 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from db import get_schedule, get_student, init_db, save_schedule, set_student
+from db import get_schedule, get_student, init_db, set_student
 from faculties import FACULTIES
 from schedule_data import READY_SCHEDULES
 from scheduler import start_scheduler
-from source import fetch_faculty_pdf_text
+from source import refresh_all
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("dstu_bot")
@@ -26,10 +25,14 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 
+def _normalize_group(raw: str) -> str:
+    return raw.strip().upper().replace("P", "Р").replace(" ", "")
+
+
 def faculties_kb():
     kb = InlineKeyboardBuilder()
-    for fac in FACULTIES:
-        kb.button(text=fac, callback_data=f"fac:{fac[:40]}")
+    for fac_key, fac_title in FACULTIES.items():
+        kb.button(text=fac_title, callback_data=f"fac:{fac_key}")
     kb.adjust(1)
     return kb.as_markup()
 
@@ -52,12 +55,12 @@ async def cmd_start(message: Message):
 
 @dp.callback_query(F.data.startswith("fac:"))
 async def choose_faculty(callback: CallbackQuery):
-    raw_fac = callback.data.split(":", 1)[1]
-    selected = next((f for f in FACULTIES if f.startswith(raw_fac)), raw_fac)
-    await set_student(callback.from_user.id, faculty=selected)
+    fac_key = callback.data.split(":", 1)[1]
+    fac_title = FACULTIES.get(fac_key, fac_key)
+    await set_student(callback.from_user.id, faculty=fac_key)
     await callback.answer()
     await callback.message.answer(
-        f"Выбран факультет: {selected}\n"
+        f"Выбран факультет: {fac_title}\n"
         "Теперь отправь обозначение группы, например Р551."
     )
 
@@ -85,10 +88,12 @@ async def cmd_refresh(message: Message):
     if not student or not student.get("faculty"):
         await message.answer("Сначала выбери факультет через /start")
         return
-    await message.answer("Скачиваю PDF факультета и обрабатываю страницы. Это может занять несколько минут...")
-    text = await fetch_faculty_pdf_text(student["faculty"])
-    await save_schedule(student["faculty"], "", text or "", "")
-    await message.answer("Обновление завершено. PDF обработан.")
+    await message.answer("Запускаю обновление и обработку PDF. Это может занять время...")
+    ok = await refresh_all(bot)
+    if ok:
+        await message.answer("Обновление завершено. Расписание обновлено.")
+    else:
+        await message.answer("Не удалось обновить расписание из PDF. Попробуй позже или используй /week для готового расписания.")
 
 
 @dp.message(Command("week"))
@@ -98,7 +103,7 @@ async def week(message: Message):
         await message.answer("Сначала настрой профиль: /start")
         return
 
-    group = student["group_name"].upper().replace("P", "Р")
+    group = _normalize_group(student["group_name"])
     if group in READY_SCHEDULES:
         await message.answer(
             READY_SCHEDULES[group]["1-3"],
@@ -144,7 +149,7 @@ async def choose_week(callback: CallbackQuery):
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def save_group_text(message: Message):
-    group_raw = message.text.strip().upper().replace("P", "Р")
+    group_raw = _normalize_group(message.text)
     if not re.fullmatch(r"[А-ЯA-Z]{1,4}\d{2,4}", group_raw):
         await message.answer("Отправь обозначение группы, например Р551.")
         return
